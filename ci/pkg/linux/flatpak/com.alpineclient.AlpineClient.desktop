@@ -4,5 +4,5 @@ Name=Alpine Client
 Exec=alpine-client
 Icon=com.alpineclient.AlpineClient
 Terminal=false
-Categories=Game;BlocksGame;
+Categories=Game;BlocksGame;PackageManager;
 Keywords=alpine;client;minecraft;
