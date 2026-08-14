@@ -39,6 +39,14 @@ type JavaManifest struct {
 	Size uint32 `json:"size"`
 }
 
+type stage string
+
+const (
+	stageJava     stage = "java"
+	stageLauncher stage = "launcher"
+	stageStart    stage = "start"
+)
+
 var (
 	metadataResponse MetadataResponse
 
@@ -74,13 +82,21 @@ func (p *Pinnacle) setup() error {
 	return nil
 }
 
-func (p *Pinnacle) cleanup(ctx context.Context, err error) {
+func (p *Pinnacle) cleanup(ctx context.Context, s stage, err error) {
 	if err == nil {
 		return
 	}
 	p.CaptureErr(ctx, ui.DisplayError(ctx, err, p.logFile, p.client))
-	p.CaptureErr(ctx, os.RemoveAll(p.alpinePath("launcher.jar")))
-	p.CaptureErr(ctx, os.RemoveAll(p.alpinePath("jre", "17")))
+
+	switch s {
+	case stageJava:
+		p.CaptureErr(ctx, os.RemoveAll(p.alpinePath("jre", "17")))
+	case stageLauncher:
+		p.CaptureErr(ctx, os.RemoveAll(p.alpinePath("launcher.jar")))
+	case stageStart:
+		// jre/17 is shared with the launcher
+		p.CaptureErr(ctx, os.RemoveAll(p.alpinePath("jre", "17", "version.json")))
+	}
 }
 
 func (p *Pinnacle) download(ctx context.Context, err error) error {

@@ -38,7 +38,7 @@ func (p *Pinnacle) Run() {
 	defer close(done)
 
 	type task struct {
-		c context.Context
+		n stage
 		j func(context.Context) error
 		f func(context.Context, error) error
 	}
@@ -46,24 +46,25 @@ func (p *Pinnacle) Run() {
 	go func() {
 		for _, t := range []task{
 			{
-				c: p.client.NewContext(ctx, "java"),
+				n: stageJava,
 				j: p.checkJava,
 				f: p.download,
 			},
 			{
-				c: p.client.NewContext(ctx, "launcher"),
+				n: stageLauncher,
 				j: p.checkLauncher,
 				f: p.download,
 			},
 			{
-				c: p.client.NewContext(ctx, "start"),
+				n: stageStart,
 				j: p.startLauncher,
 				f: p.error,
 			},
 		} {
-			err := t.f(t.c, t.j(t.c))
+			c := p.client.NewContext(ctx, string(t.n))
+			err := t.f(c, t.j(c))
 			if err != nil {
-				p.cleanup(t.c, err)
+				p.cleanup(c, t.n, err)
 				break
 			}
 		}
