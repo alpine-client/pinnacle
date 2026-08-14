@@ -158,6 +158,33 @@ func (p *Pinnacle) fileHashMatches(ctx context.Context, hash string, path string
 	return false, fmt.Errorf("hash mismatch: got %s expected %s", result, hash)
 }
 
+// downloadVerified downloads url to dest, retrying once on a hash mismatch.
+func (p *Pinnacle) downloadVerified(ctx context.Context, url string, dest string, hash string, pt *ui.ProgressiveTask) error {
+	err := p.downloadFile(ctx, url, dest, pt)
+	if err != nil {
+		return err
+	}
+
+	validHash, err := p.fileHashMatches(ctx, hash, dest)
+	if validHash {
+		return nil
+	}
+	p.Breadcrumb(ctx, fmt.Sprintf("hash mismatch after download (retry): %v", err), slog.LevelError)
+
+	_ = os.RemoveAll(dest)
+	err = p.downloadFile(ctx, url, dest, pt)
+	if err != nil {
+		return err
+	}
+
+	if validHash, err = p.fileHashMatches(ctx, hash, dest); !validHash {
+		p.Breadcrumb(ctx, fmt.Sprintf("hash mismatch after download: %v", err), slog.LevelError)
+		return err
+	}
+
+	return nil
+}
+
 func (p *Pinnacle) checkLauncher(ctx context.Context) error {
 	pt := ui.NewProgressTask("Preparing launcher...")
 
@@ -189,25 +216,9 @@ func (p *Pinnacle) downloadLauncher(ctx context.Context) error {
 	pt := ui.NewProgressTask("Downloading launcher...")
 	dest := p.alpinePath("launcher.jar")
 
-	err := p.downloadFile(ctx, metadataResponse.URL, dest, pt)
+	err := p.downloadVerified(ctx, metadataResponse.URL, dest, metadataResponse.Hash, pt)
 	if err != nil {
 		return err
-	}
-
-	var validHash bool
-	if validHash, err = p.fileHashMatches(ctx, metadataResponse.Hash, dest); !validHash {
-		p.Breadcrumb(ctx, fmt.Sprintf("hash mismatch after download (retry): %v", err), slog.LevelError)
-
-		_ = os.RemoveAll(dest)
-		err = p.downloadFile(ctx, metadataResponse.URL, dest, pt)
-		if err != nil {
-			return err
-		}
-
-		if validHash, err = p.fileHashMatches(ctx, metadataResponse.Hash, dest); !validHash {
-			p.Breadcrumb(ctx, fmt.Sprintf("hash mismatch after download: %v", err), slog.LevelError)
-			return err
-		}
 	}
 
 	p.Breadcrumb(ctx, "finished checkLauncher (jar downloaded)")
@@ -235,11 +246,11 @@ func (p *Pinnacle) checkJava(ctx context.Context) error {
 
 	var data []byte
 	var manifest JavaManifest
-	javaPath := p.alpinePath("jre", "17", "extracted", "bin", p.os.javaExecutable())
 	manifestPath := p.alpinePath("jre", "17", "version.json")
 	pt.UpdateProgress(0.50)
 
-	if !fileExists(javaPath) {
+	javaPath, found := p.javaPath()
+	if !found || !fileExists(javaPath) {
 		p.Breadcrumb(ctx, "missing java executable")
 		return errMissingJava
 	}
@@ -283,7 +294,7 @@ func (p *Pinnacle) downloadJava(ctx context.Context) error {
 	p.CaptureErr(ctx, os.RemoveAll(manifestPath))
 
 	pt := ui.NewProgressTask("Downloading Java...")
-	err := p.downloadFile(ctx, metadataResponse.URL, archivePath, pt)
+	err := p.downloadVerified(ctx, metadataResponse.URL, archivePath, metadataResponse.Hash, pt)
 	if err != nil {
 		return err
 	}
@@ -295,7 +306,12 @@ func (p *Pinnacle) downloadJava(ctx context.Context) error {
 		return err
 	}
 
-	_ = os.Chmod(p.alpinePath("jre", "17", "extracted", "bin", p.os.javaExecutable()), 0o755)
+	// Never write a manifest for a tree we can't run
+	javaPath, found := p.javaPath()
+	if !found || !fileExists(javaPath) {
+		return fmt.Errorf("no java executable found after extracting %s", metadataResponse.Name)
+	}
+	p.CaptureErr(ctx, os.Chmod(javaPath, 0o755))
 
 	data, err := json.Marshal(JavaManifest{Hash: metadataResponse.Hash, Size: metadataResponse.Size})
 	if err != nil {
@@ -318,7 +334,10 @@ func (p *Pinnacle) startLauncher(ctx context.Context) error {
 	pt.UpdateProgress(0.50)
 
 	jarPath := p.alpinePath("launcher.jar")
-	jrePath := p.alpinePath("jre", "17", "extracted", "bin", p.os.javaExecutable())
+	jrePath, found := p.javaPath()
+	if !found {
+		return fmt.Errorf("no java executable found in %s", p.alpinePath("jre", "17", "extracted"))
+	}
 
 	args := []string{
 		"-Xms256M",
@@ -342,11 +361,17 @@ func (p *Pinnacle) startLauncher(ctx context.Context) error {
 
 	pt.UpdateProgress(0.75)
 	p.Breadcrumb(ctx, fmt.Sprintf("starting launcher process: %s %s", jrePath, args))
-	proc, err := os.StartProcess(jrePath, args, procAttr)
+	// os.StartProcess passes argv verbatim, so argv[0] is the program name.
+	proc, err := os.StartProcess(jrePath, append([]string{jrePath}, args...), procAttr)
 	if err != nil {
 		p.Breadcrumb(ctx, fmt.Sprintf("failed to start launcher (retrying): %v", err))
-		// retry with regular java.exe
-		proc, err = os.StartProcess(p.alpinePath("jre", "17", "extracted", "bin", "java"), args, procAttr)
+		// retry with the console java binary
+		fallback := filepath.Join(filepath.Dir(jrePath), p.os.javaFallbackExecutable())
+		if fallback == jrePath {
+			return err
+		}
+
+		proc, err = os.StartProcess(fallback, append([]string{fallback}, args...), procAttr)
 		if err != nil {
 			return err
 		}

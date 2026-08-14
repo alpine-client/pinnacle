@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,6 +112,10 @@ func (p *Pinnacle) extractZip(ctx context.Context, src string, dest string, pt *
 			parts = parts[1:] // strip components
 		}
 		target := filepath.Join(dest, filepath.Join(parts...))
+		if !isWithin(dest, target) {
+			p.Breadcrumb(ctx, "skipping zip entry outside destination: "+file.Name, slog.LevelWarn)
+			continue
+		}
 
 		if isSymLink(file) {
 			symlinks[target] = file
