@@ -319,6 +319,11 @@ func (p *Pinnacle) startLauncher(ctx context.Context) error {
 		args = append(args, "--pinnacle-version", version)
 	}
 
+	if p.os == Mac {
+		err := p.execLauncherHost(ctx, args)
+		p.Breadcrumb(ctx, fmt.Sprintf("launcher host unavailable (spawning java): %v", err), slog.LevelWarn)
+	}
+
 	procAttr := &os.ProcAttr{
 		Dir:   p.alpinePath(),
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
