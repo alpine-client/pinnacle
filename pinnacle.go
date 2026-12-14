@@ -319,9 +319,19 @@ func (p *Pinnacle) startLauncher(ctx context.Context) error {
 		args = append(args, "--pinnacle-version", version)
 	}
 
+	// the launcher must not inherit the terminal, or callers waiting on its output block until it exits
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		p.CaptureErr(ctx, devNull.Close())
+	}()
+
 	procAttr := &os.ProcAttr{
 		Dir:   p.alpinePath(),
-		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		Files: []*os.File{devNull, devNull, devNull},
+		Sys:   launcherSysProcAttr(),
 	}
 
 	pt.UpdateProgress(0.75)
